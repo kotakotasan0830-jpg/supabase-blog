@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>フル機能ブログ + いいね</title>
+<style>
+body { font-family: Arial; margin:20px; background:#f4f4f4; }
+header { text-align:center; margin-bottom:20px; }
+input, textarea, select { width:300px; margin:5px 0; }
+button { margin:5px; padding:5px 10px; }
+.post { background:white; padding:10px; margin:10px 0; border-radius:5px; }
+.comment { margin-left:20px; font-size:0.9em; color:#555; }
+.like { color:red; cursor:pointer; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>🔥 フル機能ブログ</h1>
+</header>
+
+<div id="auth">
+  <h3>ログイン / サインアップ</h3>
+  <input type="email" id="email" placeholder="メール"><br>
+  <input type="password" id="password" placeholder="パスワード"><br>
+  <button onclick="signUp()">サインアップ</button>
+  <button onclick="signIn()">ログイン</button>
+  <button onclick="signOut()">ログアウト</button>
+</div>
+
+<div id="blog" style="display:none;">
+  <h3>投稿作成</h3>
+  <input id="title" placeholder="タイトル"><br>
+  <textarea id="content" placeholder="内容"></textarea><br>
+  <button onclick="addPost()">投稿する</button><br>
+
+  <input id="search" placeholder="検索" oninput="loadPosts()">
+  <select id="sort" onchange="loadPosts()">
+    <option value="likes">いいね順</option>
+    <option value="new">最新順</option>
+    <option value="old">古い順</option>
+  </select>
+
+  <h3>投稿一覧</h3>
+  <div id="posts"></div>
+</div>
+
+<script type="module">
+import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js/+esm";
+
+// 🔥 Vercel環境変数から取得
+const supabaseUrl = import.meta.env.VITE_SUPABASE_URL || "<YOUR_FALLBACK_URL>";
+const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY || "<YOUR_FALLBACK_KEY>";
+const supabase = createClient(supabaseUrl, supabaseKey);
+
+// 認証
+async function signUp(){
+  const email = document.getElementById("email").value;
+  const password = document.getElementById("password").value;
+  const { error } = await supabase.auth.signUp({ email, password });
+  if(error) alert(error.message); else alert("確認メール送信済み");
+}
+
+async function signIn(){
+  const email = document.getElementById("email").value;
+  const password = document.getElementById("password").value;
+  const { data, error } = await supabase.auth.signInWithPassword({ email, password });
+  if(error) alert(error.message); else initBlog();
+}
+
+async function signOut(){
+  await supabase.auth.signOut();
+  document.getElementById("blog").style.display="none";
+  document.getElementById("auth").style.display="block";
+}
+
+// 投稿作成
+async function addPost(){
+  const title = document.getElementById("title").value;
+  const content = document.getElementById("content").value;
+  const user = await supabase.auth.getUser();
+  if(!title || !content) return alert("入力してください");
+
+  await supabase.from("posts").insert([{
+    user_id: user.data.user.id,
+    title, content, likes_count:0
+  }]);
+
+  document.getElementById("title").value="";
+  document.getElementById("content").value="";
+  loadPosts();
+}
+
+// 投稿表示
+async function loadPosts(){
+  const user = await supabase.auth.getUser();
+  let search = document.getElementById("search").value.toLowerCase();
+  const sort = document.getElementById("sort").value;
+
+  const { data: posts } = await supabase.from("posts")
+    .select("*")
+    .ilike("title", `%${search}%`)
+    .order(sort==="likes"?"likes_count":sort==="new"?"created_at":"created_at", { ascending: sort==="old" });
+
+  const container = document.getElementById("posts");
+  container.innerHTML="";
+
+  for(let p of posts){
+    const { data: likes } = await supabase.from("likes").select("*").eq("post_id", p.id);
+    const likedByUser = likes.some(l=>l.user_id===user.data.user.id);
+
+    let html = `<div class="post"><h4>${p.title}</h4><p>${p.content}</p>`;
+    html += `<span class="like" onclick="toggleLike(${p.id})">${likedByUser?'💖':'🤍'} ${likes.length}</span>`;
+
+    if(p.user_id === user.data.user.id){
+      html += `<button onclick="editPost(${p.id})">編集</button>`;
+      html += `<button onclick="deletePost(${p.id})">削除</button>`;
+    }
+
+    const { data: comments } = await supabase.from("comments").select("*").eq("post_id", p.id).order("created_at",{ascending:true});
+    html += `<div>`;
+    comments.forEach(c=>{ html += `<div class="comment">${c.content}</div>`; });
+    html += `</div>`;
+    html += `<input id="comment-${p.id}" placeholder="コメント"><button onclick="addComment(${p.id})">送信</button>`;
+    html += `</div>`;
+    container.innerHTML += html;
+  }
+}
+
+// 投稿編集
+async function editPost(id){
+  const newContent = prompt("新しい内容を入力");
+  if(newContent){
+    await supabase.from("posts").update({ content:newContent }).eq("id", id);
+    loadPosts();
+  }
+}
+
+// 投稿削除
+async function deletePost(id){
+  if(confirm("削除しますか？")){
+    await supabase.from("posts").delete().eq("id", id);
+    loadPosts();
+  }
+}
+
+// コメント追加
+async function addComment(post_id){
+  const input = document.getElementById(`comment-${post_id}`);
+  const content = input.value;
+  const user = await supabase.auth.getUser();
+  if(!content) return;
+  await supabase.from("comments").insert([{ post_id, user_id:user.data.user.id, content }]);
+  input.value="";
+  loadPosts();
+}
+
+// いいね切替
+async function toggleLike(post_id){
+  const user = await supabase.auth.getUser();
+  const { data: exists } = await supabase.from("likes").select("*").eq("post_id", post_id).eq("user_id", user.data.user.id);
+  if(exists.length>0){
+    await supabase.from("likes").delete().eq("post_id", post_id).eq("user_id", user.data.user.id);
+    await supabase.from("posts").update({ likes_count: supabase.literal("likes_count-1") }).eq("id", post_id);
+  } else {
+    await supabase.from("likes").insert([{ post_id, user_id: user.data.user.id }]);
+    await supabase.from("posts").update({ likes_count: supabase.literal("likes_count+1") }).eq("id", post_id);
+  }
+  loadPosts();
+}
+
+// 初期化
+async function initBlog(){
+  document.getElementById("auth").style.display="none";
+  document.getElementById("blog").style.display="block";
+  loadPosts();
+}
+
+// ページロード時
+supabase.auth.getUser().then(({ data })=>{
+  if(data.user) initBlog();
+});
+</script>
+</body>
+</html>
